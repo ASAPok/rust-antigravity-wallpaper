@@ -1,0 +1,25 @@
+[package]
+name = "rust-antigravity-wallpaper"
+version = "0.4.0"
+edition = "2021"
+description = "Cross-platform desktop utility (Windows, Linux, macOS) with live HTML preview for setting animated GIF and video wallpapers in Antigravity IDE"
+authors = ["Dmitry Sokolov <76900082+ASAPok@users.noreply.github.com>", "Gemini (AI Co-Author)"]
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/ASAPok/rust-antigravity-wallpaper"
+keywords = ["antigravity", "wallpaper", "asar", "webview", "cross-platform"]
+categories = ["gui", "multimedia"]
+
+[dependencies]
+rfd = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+tao = "0.38"
+wry = "0.58"
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+codegen-units = 1
+strip = true
