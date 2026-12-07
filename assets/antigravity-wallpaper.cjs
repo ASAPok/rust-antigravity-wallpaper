@@ -194,7 +194,7 @@ const SHARED_RULES_CSS = `
     [data-testid="queued-messages-card"] [class*="bg-background"],
     [data-testid="queued-messages-card"] [class*="bg-accent"],
     [data-testid="queued-messages-card"] [class*="bg-surface"],
-    [data-testid="conversation-view"] :is(div, section, article, aside, form, li):not([data-browser-hole]):not([role="menu"]):not([role="listbox"]):not([role="dialog"]):not([role="alertdialog"]):not([role="tooltip"]):not([role="button"]):not([role="tab"]):not([role="radio"]):not([data-slot="popover-content"]):not([data-slot="dropdown-menu-content"]):not([data-slot="tooltip-content"]):not([data-slot="dialog-content"]):not([data-agy-wp-action-btn="1"]):not([data-agy-wp-tab-active="1"]):not([role="menu"] *):not([role="listbox"] *):not([role="dialog"] *):not([role="tooltip"] *):is(
+    :is(#root, [data-testid="conversation-view"], [data-side-panel], [data-tiling-pane]) :is(div, section, article, aside, nav, main, header, footer, form, fieldset, li, ul, pre):not([data-browser-hole]):not([role="menu"]):not([role="listbox"]):not([role="dialog"]):not([role="alertdialog"]):not([role="tooltip"]):not([role="button"]):not([role="tab"]):not([role="radio"]):not([data-slot="popover-content"]):not([data-slot="dropdown-menu-content"]):not([data-slot="tooltip-content"]):not([data-slot="dialog-content"]):not([data-sonner-toaster]):not([data-sonner-toast]):not([data-agy-wp-action-btn="1"]):not([data-agy-wp-tab-active="1"]):not([role="menu"] *):not([role="listbox"] *):not([role="dialog"] *):not([role="alertdialog"] *):not([role="tooltip"] *):not([data-slot="popover-content"] *):not([data-slot="dropdown-menu-content"] *):not([data-slot="tooltip-content"] *):not([data-slot="dialog-content"] *):not([data-radix-popper-content-wrapper] *):not([data-floating-ui-portal] *):is(
         [class*="bg-background"],
         [class*="bg-card"],
         [class*="bg-secondary"],
@@ -203,6 +203,15 @@ const SHARED_RULES_CSS = `
         [class*="bg-popover"],
         [class*="bg-surface"],
         [class*="bg-sidebar"],
+        [class*="bg-panel"],
+        [class*="bg-header"],
+        [class*="bg-toolbar"],
+        [class*="bg-base"],
+        [class*="bg-canvas"],
+        [class*="bg-elevated"],
+        [class*="bg-raised"],
+        [class*="bg-subtle"],
+        [class*="bg-overlay"],
         [class*="bg-zinc-8"],
         [class*="bg-zinc-9"],
         [class*="bg-neutral-8"],
@@ -214,6 +223,20 @@ const SHARED_RULES_CSS = `
         [class*="bg-stone-8"],
         [class*="bg-stone-9"]
     ) {
+        background-color: transparent !important;
+        background-image: none !important;
+    }
+    #root button:not([role="tab"]):not([role="radio"]):not([aria-selected="true"]):not([aria-pressed="true"]):not([data-state="active"]):not([data-agy-wp-action-btn="1"]):not([data-agy-wp-tab-active="1"]):not([role="tablist"] *):not([data-slot="tabs-list"] *):not([role="menu"] *):not([role="listbox"] *):not([role="dialog"] *):not([role="tooltip"] *):is(
+        [class*="bg-background"],
+        [class*="bg-card"],
+        [class*="bg-sidebar"],
+        [class*="bg-surface"]
+    ) {
+        background-color: transparent !important;
+        background-image: none !important;
+    }
+    #root :is(div, span)[class*="pointer-events-none"]:is([class*="bg-gradient-to-"], [class*="bg-linear-to-"]):not([data-browser-hole]):not([role="menu"] *):not([role="dialog"] *):not([role="tooltip"] *),
+    #root :is(div, span)[style*="linear-gradient"]:is([style*="transparent"], [style*="var(--"], [style*="0, 0, 0"], [style*="#000"], [style*="19, 19"], [style*="17, 17"]):not([data-browser-hole]):not([role="menu"] *):not([role="dialog"] *):not([role="tooltip"] *) {
         background-color: transparent !important;
         background-image: none !important;
     }
@@ -1228,6 +1251,7 @@ function buildCleanerScript(css, isChildFrame) {
             let timer = 0;
             let raf = 0;
             let holeRaf = 0;
+            let lastRunAt = 0;
             const scheduleHoleSync = () => {
                 if (isChild || holeRaf) return;
                 holeRaf = requestAnimationFrame(() => {
@@ -1237,13 +1261,39 @@ function buildCleanerScript(css, isChildFrame) {
             };
             const schedule = () => {
                 if (timer || raf) return;
-                timer = setTimeout(() => {
-                    timer = 0;
+                const wait = Math.max(0, 50 - (Date.now() - lastRunAt));
+                if (wait === 0) {
                     raf = requestAnimationFrame(() => {
                         raf = 0;
+                        lastRunAt = Date.now();
                         runPass();
                     });
-                }, 60);
+                } else {
+                    timer = setTimeout(() => {
+                        timer = 0;
+                        raf = requestAnimationFrame(() => {
+                            raf = 0;
+                            lastRunAt = Date.now();
+                            runPass();
+                        });
+                    }, wait);
+                }
+            };
+
+            const cleanShallowNode = (el) => {
+                if (!el || el.nodeType !== 1 || el === document.body || el === document.documentElement || el.id === bgId || el.id === id) return;
+                if (isProtectedOverlay(el) || el.matches('[data-browser-hole]') || el.closest('[data-browser-hole]')) return;
+                if (el.matches(PANEL_NODE_SEL)) {
+                    cleanPanelElement(el);
+                } else if (el.matches('span, a, i')) {
+                    const cs = getComputedStyle(el);
+                    if (cs.backgroundImage && cs.backgroundImage.includes("linear-gradient(") && isDarkNeutralGradient(cs.backgroundImage)) {
+                        markNoFade(el);
+                    }
+                }
+                if (el.matches(BUTTON_NODE_SEL)) {
+                    cleanButtonElement(el);
+                }
             };
 
             const observer = new MutationObserver((records) => {
@@ -1265,16 +1315,40 @@ function buildCleanerScript(css, isChildFrame) {
                     }
                 }
                 if (!relevant) return;
-                const budget = { left: 120 };
+                const budget = { left: 400 };
+                // Pass 1: clean every added root itself first so no large tree can starve sibling panels/bars.
                 for (const root of syncRoots) {
                     if (budget.left <= 0) break;
-                    cleanSubtreeSync(root, budget);
+                    budget.left--;
+                    cleanShallowNode(root);
                 }
                 for (const el of syncAttrs) {
                     if (budget.left <= 0) break;
                     budget.left--;
-                    if (el.matches(PANEL_NODE_SEL)) cleanPanelElement(el);
-                    if (el.matches(BUTTON_NODE_SEL)) cleanButtonElement(el);
+                    cleanShallowNode(el);
+                }
+                // Pass 2: clean direct children of every root (fair cap per root so a 500-row list cannot starve Overview).
+                const rootsArr = Array.from(syncRoots);
+                const perRootDirect = Math.max(8, Math.floor(Math.min(budget.left, 160) / Math.max(1, rootsArr.length)));
+                for (const root of rootsArr) {
+                    if (budget.left <= 0) break;
+                    if (root.children) {
+                        let taken = 0;
+                        for (const ch of root.children) {
+                            if (budget.left <= 0 || taken >= perRootDirect) break;
+                            budget.left--;
+                            taken++;
+                            cleanShallowNode(ch);
+                        }
+                    }
+                }
+                // Pass 3: fair-share deep cleanup inside each added root within remaining sync budget.
+                for (let i = 0; i < rootsArr.length && budget.left > 0; i++) {
+                    const share = Math.max(16, Math.ceil(budget.left / (rootsArr.length - i)));
+                    const subBudget = { left: Math.min(budget.left, share) };
+                    const before = subBudget.left;
+                    cleanSubtreeSync(rootsArr[i], subBudget);
+                    budget.left -= (before - subBudget.left);
                 }
                 if (!isChild) scheduleHoleSync();
                 schedule();
