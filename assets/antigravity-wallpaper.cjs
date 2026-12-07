@@ -72,6 +72,7 @@ const SHARED_RULES_CSS = `
     [data-agy-wp-surface="1"] {
         background-color: transparent !important;
         background-image: none !important;
+        box-shadow: none !important;
     }
     iframe:not([data-browser-hole]) {
         background-color: transparent !important;
@@ -181,6 +182,7 @@ const SHARED_RULES_CSS = `
     [data-agy-wp-noshadow="1"]::before,
     [data-agy-wp-noshadow="1"]::after {
         box-shadow: none !important;
+        outline: none !important;
     }
     [data-testid="queued-messages-card"] {
         background-color: transparent !important;
@@ -589,8 +591,8 @@ function buildCleanerScript(css, isChildFrame) {
             const bgRect = typeof bgEl.getBoundingClientRect === "function"
                 ? bgEl.getBoundingClientRect()
                 : { left: 0, top: 0, width: window.innerWidth || 0, height: window.innerHeight || 0 };
-            const vw = Math.ceil(bgRect.width || window.innerWidth || 0);
-            const vh = Math.ceil(bgRect.height || window.innerHeight || 0);
+            const vw = Math.ceil(Math.max(bgRect.width || 0, window.innerWidth || 0));
+            const vh = Math.ceil(Math.max(bgRect.height || 0, window.innerHeight || 0));
             const holePaths = [];
             if (vw > 0 && vh > 0) {
                 for (const hole of holes) {
@@ -646,17 +648,24 @@ function buildCleanerScript(css, isChildFrame) {
 
         const checkPseudoFades = (el) => {
             if (!el || el.dataset.agyWpNofadePseudo === "1" || el.id === bgId || isProtectedOverlay(el)) return;
+            const isBtn = el.matches('button, [role="button"]');
             for (const pseudo of ["::before", "::after"]) {
                 try {
                     const pcs = getComputedStyle(el, pseudo);
+                    if (pcs.content === "none") continue;
                     const pbg = pcs.backgroundImage;
-                    if (
+                    const hasGrad =
                         pbg &&
                         pbg.includes("linear-gradient(") &&
                         (isDarkNeutralGradient(pbg) ||
                             (hasTransparentGradientStop(pbg) &&
-                                (pcs.pointerEvents === "none" || pcs.position === "absolute" || pcs.position === "sticky" || pcs.position === "fixed")))
-                    ) {
+                                (pcs.pointerEvents === "none" || pcs.position === "absolute" || pcs.position === "sticky" || pcs.position === "fixed")));
+                    const hasSolidDarkBg =
+                        !isBtn &&
+                        isNeutralDarkBg(pcs.backgroundColor) &&
+                        (pcs.width === "auto" || parseFloat(pcs.width) > 12 || parseFloat(pcs.height) > 12 || Number.isNaN(parseFloat(pcs.width)));
+                    const hasDarkShadow = !isBtn && isDarkNeutralBoxShadow(pcs.boxShadow);
+                    if (hasGrad || hasSolidDarkBg || hasDarkShadow) {
                         el.dataset.agyWpNofadePseudo = "1";
                         return;
                     }
@@ -876,10 +885,7 @@ function buildCleanerScript(css, isChildFrame) {
                         ) {
                             for (const sib of cur.parentElement.children) {
                                 if (sib === cur || isProtectedOverlay(sib)) continue;
-                                if (
-                                    sib.matches('button, input, textarea, select, [data-browser-hole]') ||
-                                    sib.querySelector('[data-browser-hole]')
-                                ) {
+                                if (sib.matches('button, input, textarea, select, [data-browser-hole]')) {
                                     continue;
                                 }
                                 const sibCs = getComputedStyle(sib);
@@ -958,20 +964,12 @@ function buildCleanerScript(css, isChildFrame) {
         };
 
         const cleanPanelsCardsAndButtons = () => {
-            for (const container of getRootScope()) {
+            const containers = document.body ? [document.body] : getRootScope();
+            for (const container of containers) {
                 if (!container) continue;
-                const nodes = container.querySelectorAll('div, section, article, aside, nav, main, pre, header, footer, li, ul');
+                const nodes = container.querySelectorAll('div, section, article, aside, nav, main, pre, header, footer, form, fieldset, li, ul');
                 for (const el of nodes) {
-                    if (
-                        el.dataset.agyWpBubble === "1" ||
-                        el.dataset.agyWpSurface === "1" ||
-                        el.dataset.agyWpPre === "1" ||
-                        el.dataset.agyWpTablist === "1" ||
-                        el.dataset.agyWpNofade === "1" ||
-                        el.dataset.agyWpActionBtn === "1"
-                    ) {
-                        continue;
-                    }
+                    if (el.id === bgId) continue;
                     if (
                         el.matches(SKIP_CHAT_SEL) ||
                         el.matches('[data-browser-hole]') ||
@@ -980,13 +978,44 @@ function buildCleanerScript(css, isChildFrame) {
                         continue;
                     }
                     const cs = getComputedStyle(el);
-                    if (cs.position === "fixed") continue;
+                    if (cs.position === "fixed") {
+                        const z = parseInt(cs.zIndex, 10);
+                        const rect = typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : null;
+                        const inRoot = Boolean(isChild || el.closest('#root'));
+                        const isEdgeBar = Boolean(
+                            inRoot &&
+                            rect &&
+                            ((rect.height > 0 && rect.height <= 36 && rect.width >= 200) ||
+                                (rect.width > 0 && rect.width <= 36 && rect.height >= 200))
+                        );
+                        if (!isEdgeBar && (Number.isFinite(z) ? z >= 30 : true)) continue;
+                    }
                     if (el.tagName === "PRE") {
-                        el.dataset.agyWpPre = "1";
+                        if (el.dataset.agyWpPre !== "1") el.dataset.agyWpPre = "1";
                         continue;
                     }
-                    if (isNeutralDarkBg(cs.backgroundColor)) {
+                    if (
+                        el.dataset.agyWpBubble !== "1" &&
+                        el.dataset.agyWpSurface !== "1" &&
+                        el.dataset.agyWpTablist !== "1" &&
+                        el.dataset.agyWpNofade !== "1" &&
+                        el.dataset.agyWpActionBtn !== "1" &&
+                        isNeutralDarkBg(cs.backgroundColor)
+                    ) {
                         el.dataset.agyWpBubble = "1";
+                    }
+                    if (
+                        el.dataset.agyWpNoshadow !== "1" &&
+                        el.dataset.agyWpActionBtn !== "1" &&
+                        ((el.dataset.agyWpBubble !== "1" &&
+                            el.dataset.agyWpSurface !== "1" &&
+                            el.dataset.agyWpNofade !== "1" &&
+                            cs.boxShadow &&
+                            cs.boxShadow !== "none" &&
+                            isDarkNeutralBoxShadow(cs.boxShadow)) ||
+                            (parseFloat(cs.outlineWidth) >= 4 && isNeutralDarkBg(cs.outlineColor)))
+                    ) {
+                        el.dataset.agyWpNoshadow = "1";
                     }
                 }
                 const btns = container.querySelectorAll('button, [role="button"], a[class*="bg-"]');
@@ -1055,10 +1084,10 @@ function buildCleanerScript(css, isChildFrame) {
                 let relevant = false;
                 for (const rec of records) {
                     const t = rec.target;
-                    if (!t || (t.id !== bgId && t.id !== id)) {
-                        relevant = true;
-                        break;
-                    }
+                    if (t && (t.id === bgId || t.id === id)) continue;
+                    if (rec.type === "attributes" && rec.attributeName && rec.attributeName.startsWith("data-agy-wp-")) continue;
+                    relevant = true;
+                    break;
                 }
                 if (!relevant) return;
                 if (!isChild) scheduleHoleSync();
@@ -1067,8 +1096,7 @@ function buildCleanerScript(css, isChildFrame) {
             observer.observe(document.documentElement, {
                 childList: true,
                 subtree: true,
-                attributes: true,
-                attributeFilter: ["class", "style", "hidden", "data-browser-hole", "aria-selected", "data-state"]
+                attributes: true
             });
 
             if (!isChild) {
