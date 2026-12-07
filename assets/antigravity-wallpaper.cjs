@@ -248,6 +248,17 @@ const SHARED_RULES_CSS = `
         color: #ffffff !important;
         border-color: rgba(255, 255, 255, 0.45) !important;
     }
+    .surface-composer-card,
+    .surface-composer:not(:has(.surface-composer-card)):not(.surface-composer-card),
+    [data-agy-wp-composer="1"] {
+        border: 1px solid rgba(255, 255, 255, 0.24) !important;
+        box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.28) !important;
+    }
+    .surface-composer-card:focus-within,
+    .surface-composer:not(:has(.surface-composer-card)):not(.surface-composer-card):focus-within,
+    [data-agy-wp-composer="1"]:focus-within {
+        border-color: rgba(255, 255, 255, 0.48) !important;
+    }
 `;
 
 function buildMainCSS() {
@@ -1007,6 +1018,8 @@ function buildCleanerScript(css, isChildFrame) {
                     if (
                         el.dataset.agyWpNoshadow !== "1" &&
                         el.dataset.agyWpActionBtn !== "1" &&
+                        el.dataset.agyWpComposer !== "1" &&
+                        !el.matches('.surface-composer, .surface-composer-card') &&
                         ((el.dataset.agyWpBubble !== "1" &&
                             el.dataset.agyWpSurface !== "1" &&
                             el.dataset.agyWpNofade !== "1" &&
@@ -1041,6 +1054,64 @@ function buildCleanerScript(css, isChildFrame) {
             }
         };
 
+        const markComposerBoxes = () => {
+            for (const container of getRootScope()) {
+                if (!container) continue;
+                const inputs = container.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]');
+                for (const input of inputs) {
+                    if (isProtectedOverlay(input)) continue;
+                    if (input.closest('[data-browser-hole], .bg-sidebar, aside, nav, header, [data-testid="pane-titlebar-toolbar"]')) continue;
+                    const existing = input.closest('.surface-composer-card') || input.closest('.surface-composer');
+                    if (existing) {
+                        const ecs = getComputedStyle(existing);
+                        if ((parseFloat(ecs.borderTopLeftRadius) || 0) < 4) {
+                            existing.style.setProperty("border-radius", "16px", "important");
+                        }
+                        continue;
+                    }
+                    let cur = input.parentElement;
+                    let candidate = null;
+                    let depth = 0;
+                    while (
+                        cur &&
+                        depth < 6 &&
+                        cur !== document.body &&
+                        cur !== document.documentElement &&
+                        !cur.matches('#root, main, [data-testid="conversation-view"], .agy-home, [data-tiling-pane], [data-main-content-body], [data-side-panel-body]')
+                    ) {
+                        if (isProtectedOverlay(cur)) break;
+                        const rect = typeof cur.getBoundingClientRect === "function" ? cur.getBoundingClientRect() : null;
+                        if (rect && rect.height > 420) break;
+                        const btnCount = cur.querySelectorAll('button, [role="button"]').length;
+                        if (btnCount >= 2 && (!rect || rect.height === 0 || rect.height >= 44)) {
+                            const ccs = getComputedStyle(cur);
+                            const rad = parseFloat(ccs.borderTopLeftRadius) || 0;
+                            const cls = typeof cur.className === "string" ? cur.className : "";
+                            if (!candidate) candidate = cur;
+                            if (rad >= 6 || /\\brounded(?:-[a-z0-9\\[\\]]+)?\\b/.test(cls) || cur.tagName === "FORM") {
+                                candidate = cur;
+                                break;
+                            }
+                        }
+                        cur = cur.parentElement;
+                        depth++;
+                    }
+                    if (candidate && !candidate.closest('[data-agy-wp-composer="1"]')) {
+                        if (candidate.dataset.agyWpComposer !== "1") {
+                            candidate.dataset.agyWpComposer = "1";
+                        }
+                        if (candidate.dataset.agyWpNoshadow) {
+                            delete candidate.dataset.agyWpNoshadow;
+                        }
+                        const ccs = getComputedStyle(candidate);
+                        if ((parseFloat(ccs.borderTopLeftRadius) || 0) < 4) {
+                            candidate.style.setProperty("border-radius", "16px", "important");
+                        }
+                    }
+                }
+            }
+        };
+
         const runPass = () => {
             if (!document.getElementById(id)) apply();
             if (!isChild) {
@@ -1051,6 +1122,7 @@ function buildCleanerScript(css, isChildFrame) {
             if (!isChild) cleanSplitAndAncestors();
             cleanSegmentedSwitches();
             cleanActionOverlays();
+            markComposerBoxes();
             cleanPanelsCardsAndButtons();
         };
 
