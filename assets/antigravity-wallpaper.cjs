@@ -60,6 +60,7 @@ function readConfig() {
 
 const SHARED_RULES_CSS = `
     #root, .agy-shell, .agy-inset-shell, .agy-sheet, .browser-hole-ancestor,
+    [data-browser-hole]:not([data-browser-hole="false"]):not([data-browser-hole=""]),
     .agy-home, [data-testid="conversation-view"],
     [data-main-content], [data-main-content-body], [data-main-content-header],
     [data-side-panel], [data-side-panel-body], [data-side-panel-header], [data-side-panel-strip],
@@ -226,13 +227,30 @@ function buildMainCSS() {
     const bgUrl = getBgDataUrl();
     return `
         html, body {
+            background: transparent !important;
+            background-color: transparent !important;
+            background-image: none !important;
+            color-scheme: dark !important;
+        }
+        #agy-local-wallpaper-bg {
+            position: fixed !important;
+            top: 0 !important;
+            left: 0 !important;
+            right: 0 !important;
+            bottom: 0 !important;
+            width: 100vw !important;
+            height: 100vh !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            border: 0 !important;
+            box-shadow: none !important;
+            z-index: -2147483647 !important;
+            pointer-events: none !important;
             background-image: linear-gradient(rgba(19, 19, 19, ${dim.toFixed(3)}), rgba(19, 19, 19, ${dim.toFixed(3)})), url("${bgUrl}") !important;
             background-size: ${size} !important;
             background-position: center !important;
             background-repeat: no-repeat !important;
-            background-attachment: fixed !important;
             background-color: #131313 !important;
-            color-scheme: dark !important;
         }
         ${SHARED_RULES_CSS}
     `;
@@ -255,6 +273,8 @@ function buildCleanerScript(css, isChildFrame) {
         const css = ${JSON.stringify(css)};
         const isChild = ${isChildFrame ? "true" : "false"};
         const id = "agy-local-wallpaper-style";
+        const bgId = "agy-local-wallpaper-bg";
+        const ACTIVE_HOLE_SEL = '[data-browser-hole]:not([data-browser-hole="false"]):not([data-browser-hole=""])';
         const OVERLAY_SEL = [
             '[role="menu"]',
             '[role="listbox"]',
@@ -395,7 +415,7 @@ function buildCleanerScript(css, isChildFrame) {
         };
 
         const markSurface = (el) => {
-            if (!el || el === document.body || el === document.documentElement) return;
+            if (!el || el === document.body || el === document.documentElement || el.id === bgId) return;
             if (isProtectedOverlay(el)) return;
             if (el.dataset.agyWpSurface !== "1") {
                 el.dataset.agyWpSurface = "1";
@@ -403,7 +423,7 @@ function buildCleanerScript(css, isChildFrame) {
         };
 
         const markNoFade = (el) => {
-            if (!el || el === document.body || el === document.documentElement) return;
+            if (!el || el === document.body || el === document.documentElement || el.id === bgId) return;
             if (isProtectedOverlay(el) || el.matches('button, [role="button"], [data-browser-hole]')) return;
             if (el.dataset.agyWpNofade !== "1") {
                 el.dataset.agyWpNofade = "1";
@@ -413,6 +433,107 @@ function buildCleanerScript(css, isChildFrame) {
                 if (raw.includes("gradient") || raw.includes("background")) {
                     el.style.setProperty("background-image", "none", "important");
                     el.style.setProperty("background-color", "transparent", "important");
+                }
+            }
+        };
+
+        const ensureWallpaperLayer = () => {
+            if (isChild) return null;
+            let bgEl = document.getElementById(bgId);
+            if (!bgEl || bgEl.tagName !== "DIV") {
+                if (bgEl) bgEl.remove();
+                bgEl = document.createElement("div");
+                bgEl.id = bgId;
+                bgEl.setAttribute("aria-hidden", "true");
+            }
+            const host = document.body || document.documentElement;
+            if (host && bgEl.parentElement !== host) {
+                host.appendChild(bgEl);
+            }
+            return bgEl;
+        };
+
+        const roundPx = (v) => Math.round(v * 10) / 10;
+
+        const buildHoleRectPath = (l, t, r, b, rad) => {
+            const clamped = Math.min(rad, (r - l) / 2, (b - t) / 2);
+            if (clamped >= 1) {
+                const c = roundPx(clamped);
+                return (
+                    "M " + roundPx(l + c) + " " + t +
+                    " H " + roundPx(r - c) +
+                    " A " + c + " " + c + " 0 0 1 " + r + " " + roundPx(t + c) +
+                    " V " + roundPx(b - c) +
+                    " A " + c + " " + c + " 0 0 1 " + roundPx(r - c) + " " + b +
+                    " H " + roundPx(l + c) +
+                    " A " + c + " " + c + " 0 0 1 " + l + " " + roundPx(b - c) +
+                    " V " + roundPx(t + c) +
+                    " A " + c + " " + c + " 0 0 1 " + roundPx(l + c) + " " + t +
+                    " Z"
+                );
+            }
+            return "M " + l + " " + t + " H " + r + " V " + b + " H " + l + " Z";
+        };
+
+        let holeResizeObserver = null;
+        const observedHoles = new Set();
+
+        const syncBrowserHoles = () => {
+            if (isChild) return;
+            const bgEl = ensureWallpaperLayer();
+            if (!bgEl) return;
+            const holes = Array.from(document.querySelectorAll(ACTIVE_HOLE_SEL));
+            if (holeResizeObserver) {
+                const currentSet = new Set(holes);
+                for (const oldHole of observedHoles) {
+                    if (!currentSet.has(oldHole)) {
+                        try { holeResizeObserver.unobserve(oldHole); } catch {}
+                        observedHoles.delete(oldHole);
+                    }
+                }
+                for (const h of holes) {
+                    if (!observedHoles.has(h)) {
+                        try { holeResizeObserver.observe(h); } catch {}
+                        observedHoles.add(h);
+                    }
+                }
+            }
+            const bgRect = typeof bgEl.getBoundingClientRect === "function"
+                ? bgEl.getBoundingClientRect()
+                : { left: 0, top: 0, width: window.innerWidth || 0, height: window.innerHeight || 0 };
+            const vw = Math.ceil(bgRect.width || window.innerWidth || 0);
+            const vh = Math.ceil(bgRect.height || window.innerHeight || 0);
+            const holePaths = [];
+            if (vw > 0 && vh > 0) {
+                for (const hole of holes) {
+                    if (isProtectedOverlay(hole)) continue;
+                    const hcs = getComputedStyle(hole);
+                    if (hcs.display === "none" || hcs.visibility === "hidden" || parseFloat(hcs.opacity) === 0) continue;
+                    const rect = hole.getBoundingClientRect();
+                    if (rect.width < 2 || rect.height < 2) continue;
+                    const l = Math.max(0, roundPx(rect.left - bgRect.left));
+                    const t = Math.max(0, roundPx(rect.top - bgRect.top));
+                    const r = Math.min(vw, roundPx(rect.right - bgRect.left));
+                    const b = Math.min(vh, roundPx(rect.bottom - bgRect.top));
+                    if (r - l < 2 || b - t < 2) continue;
+                    const rad = parseFloat(hcs.borderTopLeftRadius) || 0;
+                    holePaths.push(buildHoleRectPath(l, t, r, b, rad));
+                    let p = hole.parentElement;
+                    while (p && p !== document.body && p !== document.documentElement) {
+                        if (!isProtectedOverlay(p)) markSurface(p);
+                        p = p.parentElement;
+                    }
+                }
+            }
+            const nextClip = holePaths.length > 0
+                ? 'path(evenodd, "M 0 0 H ' + vw + ' V ' + vh + ' H 0 Z ' + holePaths.join(" ") + '")'
+                : "";
+            if (nextClip !== (bgEl.dataset.agyWpClip || "")) {
+                bgEl.dataset.agyWpClip = nextClip;
+                if (nextClip) {
+                    bgEl.style.setProperty("clip-path", nextClip, "important");
+                } else {
+                    bgEl.style.removeProperty("clip-path");
                 }
             }
         };
@@ -754,6 +875,10 @@ function buildCleanerScript(css, isChildFrame) {
 
         const runPass = () => {
             if (!document.getElementById(id)) apply();
+            if (!isChild) {
+                ensureWallpaperLayer();
+                syncBrowserHoles();
+            }
             killFades();
             if (!isChild) cleanSplitAndAncestors();
             cleanSegmentedSwitches();
@@ -768,6 +893,14 @@ function buildCleanerScript(css, isChildFrame) {
             window.__agyWallpaperObserverInstalled = true;
             let timer = 0;
             let raf = 0;
+            let holeRaf = 0;
+            const scheduleHoleSync = () => {
+                if (isChild || holeRaf) return;
+                holeRaf = requestAnimationFrame(() => {
+                    holeRaf = 0;
+                    syncBrowserHoles();
+                });
+            };
             const schedule = () => {
                 if (timer || raf) return;
                 timer = setTimeout(() => {
@@ -779,13 +912,50 @@ function buildCleanerScript(css, isChildFrame) {
                 }, 60);
             };
 
-            const observer = new MutationObserver(schedule);
+            const observer = new MutationObserver((records) => {
+                let relevant = false;
+                for (const rec of records) {
+                    const t = rec.target;
+                    if (!t || (t.id !== bgId && t.id !== id)) {
+                        relevant = true;
+                        break;
+                    }
+                }
+                if (!relevant) return;
+                if (!isChild) scheduleHoleSync();
+                schedule();
+            });
             observer.observe(document.documentElement, {
                 childList: true,
                 subtree: true,
                 attributes: true,
-                attributeFilter: ["class", "style", "data-browser-hole", "aria-selected", "data-state"]
+                attributeFilter: ["class", "style", "hidden", "data-browser-hole", "aria-selected", "data-state"]
             });
+
+            if (!isChild) {
+                if (typeof ResizeObserver === "function") {
+                    holeResizeObserver = new ResizeObserver(scheduleHoleSync);
+                    try { holeResizeObserver.observe(document.documentElement); } catch {}
+                    syncBrowserHoles();
+                }
+                if (typeof window.addEventListener === "function") {
+                    window.addEventListener("resize", scheduleHoleSync, { passive: true });
+                }
+                document.addEventListener("pointermove", (event) => {
+                    if (event.buttons && document.querySelector(ACTIVE_HOLE_SEL)) {
+                        scheduleHoleSync();
+                    }
+                }, { passive: true, capture: true });
+                document.addEventListener("transitionstart", () => {
+                    if (!document.querySelector(ACTIVE_HOLE_SEL)) return;
+                    const endAt = Date.now() + 350;
+                    const tick = () => {
+                        syncBrowserHoles();
+                        if (Date.now() < endAt) requestAnimationFrame(tick);
+                    };
+                    requestAnimationFrame(tick);
+                }, { passive: true, capture: true });
+            }
 
             let lastHoveredRow = null;
             let hoverRaf = 0;
