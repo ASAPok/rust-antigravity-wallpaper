@@ -135,7 +135,31 @@ const SHARED_RULES_CSS = `
     [class*="to-slate-8"],
     [class*="from-slate-9"],
     [class*="via-slate-9"],
-    [class*="to-slate-9"] {
+    [class*="to-slate-9"],
+    [class*="from-header"],
+    [class*="via-header"],
+    [class*="to-header"],
+    [class*="from-titlebar"],
+    [class*="via-titlebar"],
+    [class*="to-titlebar"],
+    [class*="from-panel"],
+    [class*="via-panel"],
+    [class*="to-panel"],
+    [class*="from-tab"],
+    [class*="via-tab"],
+    [class*="to-tab"],
+    [class*="from-toolbar"],
+    [class*="via-toolbar"],
+    [class*="to-toolbar"],
+    [class*="from-chrome"],
+    [class*="via-chrome"],
+    [class*="to-chrome"],
+    [class*="from-base"],
+    [class*="via-base"],
+    [class*="to-base"],
+    [class*="from-canvas"],
+    [class*="via-canvas"],
+    [class*="to-canvas"] {
         background-image: none !important;
     }
     [data-agy-wp-nofade="1"],
@@ -151,6 +175,11 @@ const SHARED_RULES_CSS = `
     [data-agy-wp-nofade-pseudo="1"]::after {
         background-color: transparent !important;
         background-image: none !important;
+        box-shadow: none !important;
+    }
+    [data-agy-wp-noshadow="1"],
+    [data-agy-wp-noshadow="1"]::before,
+    [data-agy-wp-noshadow="1"]::after {
         box-shadow: none !important;
     }
     [data-testid="queued-messages-card"] {
@@ -317,40 +346,71 @@ function buildCleanerScript(css, isChildFrame) {
         const parseAlpha = (raw) => {
             if (raw === undefined || raw === null || raw === "") return 1;
             const s = String(raw).trim();
+            if (s === "none") return 0;
             if (s.endsWith("%")) return parseFloat(s) / 100;
             const n = parseFloat(s);
             return Number.isFinite(n) ? n : 1;
         };
 
+        const parseChannel = (raw, scale = 1) => {
+            if (!raw || raw === "none") return 0;
+            const s = String(raw).trim();
+            if (s.endsWith("%")) return (parseFloat(s) / 100) * scale;
+            const n = parseFloat(s);
+            return Number.isFinite(n) ? n : 0;
+        };
+
         const parseRgbBrightness = (bg) => {
-            if (!bg || bg === "transparent" || bg === "none") return null;
-            let m = bg.match(/^rgba?\\(\\s*([\\d.]+)[,\\s]+([\\d.]+)[,\\s]+([\\d.]+)(?:\\s*[,/]\\s*([\\d.%]+))?\\s*\\)$/i);
+            if (!bg || bg === "none") return null;
+            if (bg === "transparent") return { a: 0, level: 0, spread: 0 };
+            let m = bg.match(/^rgba?\\(\\s*([\\d.%a-z]+)[,\\s]+([\\d.%a-z]+)[,\\s]+([\\d.%a-z]+)(?:\\s*[,/]\\s*([\\d.%a-z]+))?\\s*\\)$/i);
             if (m) {
-                const r = parseFloat(m[1]), g = parseFloat(m[2]), b = parseFloat(m[3]);
+                const r = parseChannel(m[1], 255), g = parseChannel(m[2], 255), b = parseChannel(m[3], 255);
                 const a = parseAlpha(m[4]);
                 const max = Math.max(r, g, b), min = Math.min(r, g, b);
                 return { a, level: max / 255, spread: (max - min) / 255 };
             }
-            m = bg.match(/^color\\(\\s*srgb\\s+([-\\d.]+)\\s+([-\\d.]+)\\s+([-\\d.]+)(?:\\s*\\/\\s*([\\d.%]+))?\\s*\\)$/i);
+            m = bg.match(/^hsla?\\(\\s*([-\\d.a-z]+)[,\\s]+([\\d.%a-z]+)[,\\s]+([\\d.%a-z]+)(?:\\s*[,/]\\s*([\\d.%a-z]+))?\\s*\\)$/i);
             if (m) {
-                const r = Math.max(0, parseFloat(m[1])), g = Math.max(0, parseFloat(m[2])), b = Math.max(0, parseFloat(m[3]));
+                const s = parseChannel(m[2], 100) / 100;
+                const l = parseChannel(m[3], 100) / 100;
+                const a = parseAlpha(m[4]);
+                return { a, level: l, spread: s * Math.min(l, 1 - l) * 2 };
+            }
+            m = bg.match(/^color\\(\\s*[a-z0-9-]+\\s+([-\\d.%a-z]+)\\s+([-\\d.%a-z]+)\\s+([-\\d.%a-z]+)(?:\\s*\\/\\s*([\\d.%a-z]+))?\\s*\\)$/i);
+            if (m) {
+                const r = Math.max(0, parseChannel(m[1], 1)), g = Math.max(0, parseChannel(m[2], 1)), b = Math.max(0, parseChannel(m[3], 1));
                 const a = parseAlpha(m[4]);
                 const max = Math.max(r, g, b), min = Math.min(r, g, b);
                 return { a, level: max, spread: max - min };
             }
-            m = bg.match(/^oklch\\(\\s*([\\d.%]+)\\s+([\\d.]+)\\s+[\\d.a-z]+(?:\\s*\\/\\s*([\\d.%]+))?\\s*\\)$/i);
+            m = bg.match(/^oklch\\(\\s*([\\d.%a-z]+)\\s+([\\d.%a-z]+)\\s+[-\\d.a-z]+(?:\\s*\\/\\s*([\\d.%a-z]+))?\\s*\\)$/i);
             if (m) {
-                const l = m[1].endsWith("%") ? parseFloat(m[1]) / 100 : parseFloat(m[1]);
-                const c = parseFloat(m[2]);
+                const l = parseChannel(m[1], 1);
+                const c = parseChannel(m[2], 0.4);
                 const a = parseAlpha(m[3]);
                 return { a, level: l * 0.75, spread: c * 2 };
             }
-            m = bg.match(/^oklab\\(\\s*([\\d.%]+)\\s+([-\\d.]+)\\s+([-\\d.]+)(?:\\s*\\/\\s*([\\d.%]+))?\\s*\\)$/i);
+            m = bg.match(/^oklab\\(\\s*([\\d.%a-z]+)\\s+([-\\d.%a-z]+)\\s+([-\\d.%a-z]+)(?:\\s*\\/\\s*([\\d.%a-z]+))?\\s*\\)$/i);
             if (m) {
-                const l = m[1].endsWith("%") ? parseFloat(m[1]) / 100 : parseFloat(m[1]);
-                const ca = Math.abs(parseFloat(m[2])), cb = Math.abs(parseFloat(m[3]));
+                const l = parseChannel(m[1], 1);
+                const ca = Math.abs(parseChannel(m[2], 0.4)), cb = Math.abs(parseChannel(m[3], 0.4));
                 const a = parseAlpha(m[4]);
                 return { a, level: l * 0.75, spread: Math.max(ca, cb) * 2.5 };
+            }
+            m = bg.match(/^lab\\(\\s*([\\d.%a-z]+)\\s+([-\\d.%a-z]+)\\s+([-\\d.%a-z]+)(?:\\s*\\/\\s*([\\d.%a-z]+))?\\s*\\)$/i);
+            if (m) {
+                const l = parseChannel(m[1], 100) / 100;
+                const ca = Math.abs(parseChannel(m[2], 125)) / 125, cb = Math.abs(parseChannel(m[3], 125)) / 125;
+                const a = parseAlpha(m[4]);
+                return { a, level: l * 0.85, spread: Math.max(ca, cb) };
+            }
+            m = bg.match(/^lch\\(\\s*([\\d.%a-z]+)\\s+([\\d.%a-z]+)\\s+[-\\d.a-z]+(?:\\s*\\/\\s*([\\d.%a-z]+))?\\s*\\)$/i);
+            if (m) {
+                const l = parseChannel(m[1], 100) / 100;
+                const c = parseChannel(m[2], 150) / 150;
+                const a = parseAlpha(m[3]);
+                return { a, level: l * 0.85, spread: c };
             }
             return null;
         };
@@ -361,19 +421,47 @@ function buildCleanerScript(css, isChildFrame) {
             return parsed.a > 0.12 && parsed.level <= 0.32 && parsed.spread <= 0.10;
         };
 
+        const COLOR_FN_RE = /(?:rgba?|hsla?|color|oklch|oklab|lab|lch)\\([^()]*\\)/gi;
+
         const isDarkNeutralGradient = (bgImage) => {
             if (!bgImage || !bgImage.includes("linear-gradient(")) return false;
-            const tokens = bgImage.match(/(?:rgba?|color|oklch|oklab)\\([^)]*\\)/gi);
+            const tokens = bgImage.match(COLOR_FN_RE);
             if (!tokens || tokens.length === 0) return false;
             let visibleStops = 0;
             for (const tok of tokens) {
                 const parsed = parseRgbBrightness(tok.trim());
                 if (!parsed) continue;
-                if (parsed.a <= 0.12) continue;
+                if (parsed.a <= 0.10) continue;
                 visibleStops++;
-                if (parsed.level > 0.34 || parsed.spread > 0.12) return false;
+                if (parsed.level > 0.36 || parsed.spread > 0.12) return false;
             }
             return visibleStops > 0;
+        };
+
+        const hasTransparentGradientStop = (bgImage) => {
+            if (!bgImage || !bgImage.includes("linear-gradient(")) return false;
+            if (/\\btransparent\\b/i.test(bgImage)) return true;
+            const tokens = bgImage.match(COLOR_FN_RE);
+            if (!tokens) return false;
+            for (const tok of tokens) {
+                const parsed = parseRgbBrightness(tok.trim());
+                if (parsed && parsed.a <= 0.05) return true;
+            }
+            return false;
+        };
+
+        const isDarkNeutralBoxShadow = (shadow) => {
+            if (!shadow || shadow === "none") return false;
+            const tokens = shadow.match(COLOR_FN_RE);
+            if (!tokens || tokens.length === 0) return false;
+            let visible = 0;
+            for (const tok of tokens) {
+                const parsed = parseRgbBrightness(tok.trim());
+                if (!parsed || parsed.a <= 0.10) continue;
+                visible++;
+                if (parsed.level > 0.36 || parsed.spread > 0.12) return false;
+            }
+            return visible > 0;
         };
 
         const isProtectedOverlay = (el) => {
@@ -554,43 +642,94 @@ function buildCleanerScript(css, isChildFrame) {
             return false;
         };
 
+        const CHROME_BAR_SEL = '[data-testid="pane-titlebar-toolbar"], [data-main-content-header], [data-side-panel-header], [role="tablist"], header, nav';
+
+        const checkPseudoFades = (el) => {
+            if (!el || el.dataset.agyWpNofadePseudo === "1" || el.id === bgId || isProtectedOverlay(el)) return;
+            for (const pseudo of ["::before", "::after"]) {
+                try {
+                    const pcs = getComputedStyle(el, pseudo);
+                    const pbg = pcs.backgroundImage;
+                    if (
+                        pbg &&
+                        pbg.includes("linear-gradient(") &&
+                        (isDarkNeutralGradient(pbg) ||
+                            (hasTransparentGradientStop(pbg) &&
+                                (pcs.pointerEvents === "none" || pcs.position === "absolute" || pcs.position === "sticky" || pcs.position === "fixed")))
+                    ) {
+                        el.dataset.agyWpNofadePseudo = "1";
+                        return;
+                    }
+                } catch {}
+            }
+        };
+
         const killFadesIn = (container) => {
             if (!container) return;
             const inlineNodes = container.querySelectorAll('[style*="linear-gradient"]');
             for (const el of inlineNodes) {
-                if (el === document.body || el === document.documentElement || isProtectedOverlay(el)) continue;
+                if (el === document.body || el === document.documentElement || el.id === bgId || isProtectedOverlay(el)) continue;
                 if (el.matches('button, [role="button"], [data-browser-hole]') || el.closest('[data-browser-hole]')) continue;
                 const bg = el.style.background || el.style.backgroundImage || "";
                 const cs = getComputedStyle(el);
+                const isEmptyStrip = el.children.length === 0 && !(el.textContent || "").trim();
                 if (
                     isDarkNeutralGradient(cs.backgroundImage) ||
+                    (isEmptyStrip && (cs.pointerEvents === "none" || hasTransparentGradientStop(cs.backgroundImage) || bg.includes("transparent"))) ||
                     (bg.includes("linear-gradient") &&
-                        /(?:var\\(--(?:background|sidebar|card|muted|accent|surface|popover)|0,\\s*0,\\s*0|#000|black|19,\\s*19)/i.test(bg))
+                        /(?:var\\(--(?:background|sidebar|card|muted|accent|surface|popover|header|titlebar|panel|tab|toolbar|chrome|base|canvas)|0,\\s*0,\\s*0|#000|black|19,\\s*19)/i.test(bg))
                 ) {
                     markNoFade(el);
                 }
             }
-            const candidates = container.querySelectorAll('div, span, a, li, aside, nav, section, header, footer');
+            const candidates = container.querySelectorAll('div, span, a, li, aside, nav, section, header, footer, i');
             for (const el of candidates) {
-                if (el.dataset.agyWpNofade === "1" || isProtectedOverlay(el)) continue;
+                if (el.id === bgId || isProtectedOverlay(el)) continue;
                 if (el.matches('[data-browser-hole]') || el.closest('[data-browser-hole]')) continue;
                 const cs = getComputedStyle(el);
-                if (cs.position === "fixed") continue;
-                if (cs.backgroundImage && cs.backgroundImage.includes("linear-gradient(")) {
+                const isEmptyStrip = el.children.length === 0 && !(el.textContent || "").trim();
+                const inChromeBar = Boolean(el.matches(CHROME_BAR_SEL) || el.closest(CHROME_BAR_SEL));
+                if (el.dataset.agyWpNofade !== "1" && cs.backgroundImage && cs.backgroundImage.includes("linear-gradient(")) {
                     const inConv = Boolean(el.closest('[data-testid="conversation-view"]'));
+                    const isOverlayPos = cs.pointerEvents === "none" || cs.position === "absolute" || cs.position === "sticky" || cs.position === "fixed";
                     if (
                         isDarkNeutralGradient(cs.backgroundImage) ||
-                        (inConv && (cs.pointerEvents === "none" || cs.position === "absolute" || cs.position === "sticky"))
+                        (isEmptyStrip && isOverlayPos && hasTransparentGradientStop(cs.backgroundImage)) ||
+                        ((inConv || inChromeBar) && isOverlayPos)
                     ) {
                         markNoFade(el);
                     }
+                }
+                if (
+                    el.dataset.agyWpNofadePseudo !== "1" &&
+                    (inChromeBar ||
+                        cs.position !== "static" ||
+                        cs.overflowX !== "visible" ||
+                        cs.overflowY !== "visible")
+                ) {
+                    checkPseudoFades(el);
+                }
+                if (
+                    el.dataset.agyWpNoshadow !== "1" &&
+                    el.dataset.agyWpActionBtn !== "1" &&
+                    !el.matches('button, [role="button"]') &&
+                    cs.boxShadow &&
+                    cs.boxShadow !== "none" &&
+                    (inChromeBar || (isEmptyStrip && (cs.pointerEvents === "none" || cs.position === "absolute"))) &&
+                    isDarkNeutralBoxShadow(cs.boxShadow)
+                ) {
+                    el.dataset.agyWpNoshadow = "1";
                 }
             }
         };
 
         const killFades = () => {
-            for (const container of getRootScope()) {
-                killFadesIn(container);
+            if (document.body) {
+                killFadesIn(document.body);
+            } else {
+                for (const container of getRootScope()) {
+                    killFadesIn(container);
+                }
             }
         };
 
@@ -939,8 +1078,12 @@ function buildCleanerScript(css, isChildFrame) {
                     syncBrowserHoles();
                 }
                 if (typeof window.addEventListener === "function") {
-                    window.addEventListener("resize", scheduleHoleSync, { passive: true });
+                    window.addEventListener("resize", () => {
+                        scheduleHoleSync();
+                        schedule();
+                    }, { passive: true });
                 }
+                document.addEventListener("scroll", schedule, { passive: true, capture: true });
                 document.addEventListener("pointermove", (event) => {
                     if (event.buttons && document.querySelector(ACTIVE_HOLE_SEL)) {
                         scheduleHoleSync();
