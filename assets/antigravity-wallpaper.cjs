@@ -393,6 +393,11 @@ function buildCleanerScript(css, isChildFrame) {
         const SKIP_CHAT_SEL = 'button, input, textarea, select, svg, img, video, canvas, [contenteditable="true"]';
         const NON_ROW_ACTION_ANCESTOR_SEL = [
             '[data-testid="pane-titlebar-toolbar"]',
+            '[data-testid*="titlebar"]',
+            '[data-testid*="toolbar"]',
+            '[data-testid*="header"]',
+            '[data-window-controls]',
+            '[role="toolbar"]',
             '[data-main-content-header]',
             '[data-side-panel-header]',
             '.surface-composer',
@@ -804,15 +809,32 @@ function buildCleanerScript(css, isChildFrame) {
             }
         };
 
+        const isInWindowTitlebar = (el) => {
+            let cur = el;
+            let depth = 0;
+            while (cur && depth < 5 && cur !== document.body && cur !== document.documentElement) {
+                const cs = getComputedStyle(cur);
+                const region = cs.webkitAppRegion || cs.appRegion || "";
+                if (region === "drag" || region === "no-drag") return true;
+                cur = cur.parentElement;
+                depth++;
+            }
+            return false;
+        };
+
         const isCompactIconButton = (btn) => {
             if (!btn || btn.nodeType !== 1) return false;
             if (btn.dataset.agyWpTabActive === "1" || isProtectedOverlay(btn)) return false;
             if (btn.closest('[data-browser-hole], ' + NON_ROW_ACTION_ANCESTOR_SEL)) return false;
+            if (isInWindowTitlebar(btn)) return false;
             if (!btn.querySelector("svg")) return false;
             if (btn.querySelector("img, video, canvas, table, pre")) return false;
             if (hasVisibleText(btn)) return false;
             if (typeof btn.getBoundingClientRect === "function") {
                 const rect = btn.getBoundingClientRect();
+                if (typeof rect.top === "number" && rect.bottom > 0 && rect.top < 48) {
+                    return false;
+                }
                 if ((rect.width > 0 || rect.height > 0) && (rect.width > 38 || rect.height > 38)) {
                     return false;
                 }
@@ -851,9 +873,14 @@ function buildCleanerScript(css, isChildFrame) {
                     const cs = getComputedStyle(cur);
                     if (cs.position === "fixed") break;
                     const cls = typeof cur.className === "string" ? cur.className : "";
-                    const inSidebarOrList = Boolean(cur.closest(SIDEBAR_OR_LIST_SEL));
                     const parentRow = cur.parentElement;
                     const parentHasText = Boolean(parentRow && hasVisibleText(parentRow));
+                    const parentRect = parentRow && typeof parentRow.getBoundingClientRect === "function"
+                        ? parentRow.getBoundingClientRect()
+                        : null;
+                    const isCompactRowParent = Boolean(
+                        parentHasText && (!parentRect || parentRect.height === 0 || parentRect.height <= 68)
+                    );
                     const isPositioned = cs.position === "absolute" || cs.position === "sticky";
                     const hasGradOrBg =
                         isDarkNeutralGradient(cs.backgroundImage) ||
@@ -862,11 +889,12 @@ function buildCleanerScript(css, isChildFrame) {
                         HOVER_OR_GRADIENT_CLS.test(cls);
                     const isHiddenHoverBar = parseFloat(cs.opacity) === 0 || cs.visibility === "hidden";
                     if (
-                        isDarkNeutralGradient(cs.backgroundImage) ||
-                        hasPseudoDarkGradient(cur) ||
-                        (isPositioned && (inSidebarOrList || parentHasText)) ||
-                        (hasGradOrBg && (inSidebarOrList || parentHasText)) ||
-                        (isHiddenHoverBar && parentHasText)
+                        isCompactRowParent &&
+                        (isDarkNeutralGradient(cs.backgroundImage) ||
+                            hasPseudoDarkGradient(cur) ||
+                            isPositioned ||
+                            hasGradOrBg ||
+                            isHiddenHoverBar)
                     ) {
                         bestOverlay = cur;
                     }
@@ -875,7 +903,7 @@ function buildCleanerScript(css, isChildFrame) {
                 }
                 if (!bestOverlay || processedRoots.has(bestOverlay)) continue;
                 const actionBtns = Array.from(bestOverlay.querySelectorAll('button, [role="button"]')).filter(isCompactIconButton);
-                if (actionBtns.length === 0 || actionBtns.length > 5) continue;
+                if (actionBtns.length === 0 || actionBtns.length > 3) continue;
                 processedRoots.add(bestOverlay);
 
                 markNoFade(bestOverlay);
