@@ -687,7 +687,8 @@ pub fn close_antigravity(reporter: &Reporter) -> Result<bool, String> {
             .args(["/IM", "Antigravity.exe"])
             .no_window()
             .output();
-        if wait_until_closed(Duration::from_secs(6)) {
+        if wait_until_closed(Duration::from_secs(4)) {
+            reporter.info("Antigravity closed.");
             return Ok(true);
         }
         reporter.warn("Graceful exit timed out — terminating Antigravity forcefully...");
@@ -695,6 +696,38 @@ pub fn close_antigravity(reporter: &Reporter) -> Result<bool, String> {
             .args(["/IM", "Antigravity.exe", "/T", "/F"])
             .no_window()
             .output();
+        if wait_until_closed(Duration::from_secs(2)) {
+            reporter.info("Antigravity closed.");
+            return Ok(true);
+        }
+
+        // Antigravity's language_server.exe automatically respawns sidecar Antigravity.exe
+        // processes (ELECTRON_RUN_AS_NODE) even after the GUI is closed. Stop only the
+        // language_server.exe living inside this Antigravity install's resources\bin folder.
+        if let Some(res_dir) = asar_path().parent() {
+            let bin_dir = res_dir.join("bin");
+            let bin_str = bin_dir.to_string_lossy().replace('\'', "''");
+            let ps_script = format!(
+                "$d = '{bin_str}'; Get-CimInstance Win32_Process -Filter \"Name='language_server.exe'\" -ErrorAction SilentlyContinue | Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith($d, [System.StringComparison]::OrdinalIgnoreCase) }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+            );
+            reporter.info("Stopping lingering Antigravity background sidecars...");
+            let _ = Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &ps_script])
+                .no_window()
+                .output();
+            let _ = Command::new("taskkill")
+                .args(["/IM", "Antigravity.exe", "/T", "/F"])
+                .no_window()
+                .output();
+        }
+        if wait_until_closed(Duration::from_secs(3)) {
+            reporter.info("Antigravity closed.");
+            return Ok(true);
+        }
+        reporter.warn(
+            "Background Antigravity helper is still present — attempting app.asar patch anyway...",
+        );
+        Ok(true)
     }
 
     #[cfg(target_os = "macos")]
@@ -731,11 +764,14 @@ pub fn close_antigravity(reporter: &Reporter) -> Result<bool, String> {
             .output();
     }
 
-    if wait_until_closed(Duration::from_secs(6)) {
-        reporter.info("Antigravity closed.");
-        return Ok(true);
+    #[cfg(not(target_os = "windows"))]
+    {
+        if wait_until_closed(Duration::from_secs(6)) {
+            reporter.info("Antigravity closed.");
+            return Ok(true);
+        }
+        Err("Antigravity did not close in time. Close it manually and retry.".into())
     }
-    Err("Antigravity did not close in time. Close it manually and retry.".into())
 }
 
 pub fn restart_antigravity() -> Result<(), String> {
