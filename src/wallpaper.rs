@@ -420,8 +420,6 @@ fn encode_video_to_animated_webp(
             "-loop",
             "0",
             "-an",
-            "-vsync",
-            "0",
         ])
         .arg(&tmp_webp)
         .no_window()
@@ -459,8 +457,6 @@ fn encode_video_to_animated_webp(
                 "-loop",
                 "0",
                 "-an",
-                "-vsync",
-                "0",
             ])
             .arg(&tmp_webp)
             .no_window()

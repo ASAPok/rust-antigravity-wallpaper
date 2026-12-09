@@ -14,7 +14,7 @@ pub const HOOK_TARGET_ENTRY: &str = "dist/utils.js";
 pub const HOOK_MARKER: &str = "local-wallpaper.cjs";
 pub const HOOK_ANCHOR: &str = "registerWindowWebContents(win, hubContents);";
 pub const HOOK_INJECTION: &str = "require(\"./local-wallpaper.cjs\").attach(hubContents);";
-pub const MIN_PRODUCTION_ENTRIES: usize = 1000;
+pub const MIN_PRODUCTION_ENTRIES: usize = 50;
 
 #[derive(Debug, Clone)]
 pub struct AsarInspection {
@@ -518,7 +518,8 @@ pub fn patch_asar_bytes(
         out.extend_from_slice(&chunk);
     }
 
-    verify_asar_bytes(&out, new_gif, min_entries)?;
+    let required_entries = min_entries.max(indexed.len());
+    verify_asar_bytes(&out, new_gif, required_entries)?;
     Ok(out)
 }
 
