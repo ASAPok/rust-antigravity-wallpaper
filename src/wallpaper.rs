@@ -19,6 +19,7 @@ pub const PICKER_EXTENSIONS: &[&str] = &[
     "gif", "mp4", "webm", "mkv", "mov", "avi", "png", "jpg", "jpeg", "webp", "bmp", "json", "pkg",
 ];
 
+const FFMPEG_MP4_FILTER: &str = "scale='min(1920,iw)':-2:flags=lanczos";
 const FFMPEG_WEBP_FILTER: &str = "fps=20,scale='min(1280,iw)':-2:flags=lanczos";
 const FFMPEG_WEBP_COMPACT_FILTER: &str = "fps=15,scale='min(960,iw)':-2:flags=lanczos";
 const FFMPEG_GIF_FILTER: &str =
@@ -28,6 +29,7 @@ const FFMPEG_GIF_COMPACT_FILTER: &str =
 const FFMPEG_PREVIEW_FILTER: &str =
     "fps=12,scale=560:-2:flags=lanczos,split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse";
 const MAX_ANIMATED_BYTES: u64 = 14 * 1024 * 1024;
+const MAX_DIRECT_VIDEO_BYTES: u64 = 64 * 1024 * 1024;
 
 pub fn is_supported_extension(path: &Path) -> bool {
     path.extension()
@@ -60,6 +62,31 @@ pub fn is_supported_image(data: &[u8]) -> bool {
         return true;
     }
     false
+}
+
+pub fn is_supported_video(data: &[u8]) -> bool {
+    if data.len() >= 12 && &data[4..8] == b"ftyp" {
+        return true;
+    }
+    if data.len() >= 4 && &data[..4] == b"\x1a\x45\xdf\xa3" {
+        return true;
+    }
+    false
+}
+
+pub fn is_supported_media(data: &[u8]) -> bool {
+    is_supported_image(data) || is_supported_video(data)
+}
+
+fn file_has_direct_video_header(path: &Path) -> bool {
+    let Ok(mut f) = fs::File::open(path) else {
+        return false;
+    };
+    let mut head = [0u8; 12];
+    let Ok(n) = std::io::Read::read(&mut f, &mut head) else {
+        return false;
+    };
+    is_supported_video(&head[..n])
 }
 
 pub fn ffmpeg_install_hint() -> &'static str {
@@ -396,6 +423,52 @@ pub fn collect_status() -> AppStatus {
     }
 }
 
+fn encode_video_to_mp4(
+    ffmpeg: &Path,
+    source: &Path,
+    out_path: &Path,
+    reporter: &Reporter,
+) -> Result<(), String> {
+    let tmp_mp4 = work_dir().join("wallpaper-encode.mp4");
+    let output = Command::new(ffmpeg)
+        .args(["-y", "-v", "error", "-i"])
+        .arg(source)
+        .args([
+            "-vf",
+            FFMPEG_MP4_FILTER,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            "-an",
+        ])
+        .arg(&tmp_mp4)
+        .no_window()
+        .output()
+        .map_err(|e| format!("Failed to launch ffmpeg: {e}"))?;
+
+    if !output.status.success() || !tmp_mp4.is_file() {
+        let _ = fs::remove_file(&tmp_mp4);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("MP4 encode failed: {}", stderr.trim()));
+    }
+
+    let size = fs::metadata(&tmp_mp4).map(|m| m.len()).unwrap_or(0);
+    reporter.info(format!(
+        "HD MP4 video ready ({:.2} MiB).",
+        size as f64 / (1024.0 * 1024.0)
+    ));
+    fs::copy(&tmp_mp4, out_path).map_err(|e| format!("Failed to store MP4: {e}"))?;
+    let _ = fs::remove_file(&tmp_mp4);
+    Ok(())
+}
+
 fn encode_video_to_animated_webp(
     ffmpeg: &Path,
     source: &Path,
@@ -726,44 +799,122 @@ pub fn install_wallpaper(
     }
 
     let gif_path = cached_wallpaper_path();
+    let staged_media = work_dir().join("wallpaper.staging");
+    let _ = fs::remove_file(&staged_media);
     let extension = source_path
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
 
-    match extension.as_str() {
+    let prepare_result: Result<(), String> = match extension.as_str() {
         "gif" | "png" | "jpg" | "jpeg" | "webp" | "bmp" => {
-            reporter.phase(Phase::Preparing, "Copying wallpaper image");
+            reporter.phase(Phase::Preparing, "Copying wallpaper media");
             reporter.info(format!(
-                "Copying {} image to working directory...",
+                "Preparing {} wallpaper...",
                 extension.to_ascii_uppercase()
             ));
-            if source_path != gif_path {
-                fs::copy(&source_path, &gif_path)
-                    .map_err(|e| format!("Failed to copy image: {e}"))?;
+            fs::copy(&source_path, &staged_media)
+                .map(|_| ())
+                .map_err(|e| format!("Failed to copy media: {e}"))
+        }
+        "mp4" | "webm" => {
+            let file_size = fs::metadata(&source_path).map(|m| m.len()).unwrap_or(0);
+            if file_size > 0
+                && file_size <= MAX_DIRECT_VIDEO_BYTES
+                && file_has_direct_video_header(&source_path)
+            {
+                reporter.phase(Phase::Preparing, "Embedding original HD video");
+                reporter.info(format!(
+                    "Using original {} video without re-encoding ({:.2} MiB)...",
+                    extension.to_ascii_uppercase(),
+                    file_size as f64 / (1024.0 * 1024.0)
+                ));
+                fs::copy(&source_path, &staged_media)
+                    .map(|_| ())
+                    .map_err(|e| format!("Failed to copy video: {e}"))
+            } else {
+                let ffmpeg = match find_ffmpeg() {
+                    Some(path) => Ok(path),
+                    None => {
+                        reporter.info("FFmpeg not found — installing it automatically...");
+                        install_ffmpeg_auto(reporter)
+                    }
+                };
+                match ffmpeg {
+                    Ok(ffmpeg) => {
+                        reporter.phase(Phase::Converting, "Optimizing video to HD MP4");
+                        reporter.info("Optimizing large video to HD MP4 via FFmpeg...");
+                        if let Err(mp4_err) =
+                            encode_video_to_mp4(&ffmpeg, &source_path, &staged_media, reporter)
+                        {
+                            reporter.warn(format!(
+                                "MP4 encoder unavailable ({mp4_err}) — falling back to Animated WebP..."
+                            ));
+                            if let Err(webp_err) = encode_video_to_animated_webp(
+                                &ffmpeg,
+                                &source_path,
+                                &staged_media,
+                                reporter,
+                            ) {
+                                reporter.warn(format!(
+                                    "Animated WebP unavailable ({webp_err}) — falling back to GIF..."
+                                ));
+                                run_ffmpeg_gif(&ffmpeg, &source_path, &staged_media, reporter)
+                            } else {
+                                Ok(())
+                            }
+                        } else {
+                            Ok(())
+                        }
+                    }
+                    Err(e) => Err(e),
+                }
             }
         }
-        "mp4" | "webm" | "mkv" | "mov" | "avi" => {
+        "mkv" | "mov" | "avi" => {
             let ffmpeg = match find_ffmpeg() {
-                Some(path) => path,
+                Some(path) => Ok(path),
                 None => {
                     reporter.info("FFmpeg not found — installing it automatically...");
-                    install_ffmpeg_auto(reporter)?
+                    install_ffmpeg_auto(reporter)
                 }
             };
-            reporter.phase(Phase::Converting, "Encoding video to 24-bit Animated WebP");
-            reporter.info("Encoding video to high-quality 24-bit Animated WebP via FFmpeg...");
-            if let Err(err) =
-                encode_video_to_animated_webp(&ffmpeg, &source_path, &gif_path, reporter)
-            {
-                reporter.warn(format!(
-                    "Animated WebP encoder unavailable ({err}) — falling back to GIF..."
-                ));
-                run_ffmpeg_gif(&ffmpeg, &source_path, &gif_path, reporter)?;
+            match ffmpeg {
+                Ok(ffmpeg) => {
+                    reporter.phase(Phase::Converting, "Converting video to HD MP4");
+                    reporter.info("Converting video to hardware-accelerated HD MP4 via FFmpeg...");
+                    if let Err(mp4_err) =
+                        encode_video_to_mp4(&ffmpeg, &source_path, &staged_media, reporter)
+                    {
+                        reporter.warn(format!(
+                            "MP4 encoder unavailable ({mp4_err}) — falling back to Animated WebP..."
+                        ));
+                        if let Err(webp_err) = encode_video_to_animated_webp(
+                            &ffmpeg,
+                            &source_path,
+                            &staged_media,
+                            reporter,
+                        ) {
+                            reporter.warn(format!(
+                                "Animated WebP unavailable ({webp_err}) — falling back to GIF..."
+                            ));
+                            run_ffmpeg_gif(&ffmpeg, &source_path, &staged_media, reporter)
+                        } else {
+                            Ok(())
+                        }
+                    } else {
+                        Ok(())
+                    }
+                }
+                Err(e) => Err(e),
             }
         }
-        other => return Err(format!("Unsupported format: .{other}")),
+        other => Err(format!("Unsupported format: .{other}")),
+    };
+    if let Err(err) = prepare_result {
+        let _ = fs::remove_file(&staged_media);
+        return Err(err);
     }
 
     // Preserve any saved custom_asar_path when saving appearance config.
@@ -775,9 +926,16 @@ pub fn install_wallpaper(
     }
     write_config(&merged_cfg)?;
 
-    let bg_bytes = fs::read(&gif_path).map_err(|e| format!("Failed to read wallpaper: {e}"))?;
-    if !is_supported_image(&bg_bytes) {
-        return Err("Selected file is not a valid GIF, PNG, JPEG, WebP, or BMP image.".into());
+    let bg_bytes = fs::read(&staged_media).map_err(|e| {
+        let _ = fs::remove_file(&staged_media);
+        format!("Failed to read wallpaper: {e}")
+    })?;
+    if !is_supported_media(&bg_bytes) {
+        let _ = fs::remove_file(&staged_media);
+        return Err(
+            "Selected file is not a valid MP4, WebM, GIF, PNG, JPEG, WebP, or BMP wallpaper."
+                .into(),
+        );
     }
 
     reporter.phase(Phase::Patching, "Patching app.asar");
@@ -785,10 +943,17 @@ pub fn install_wallpaper(
     let closed = close_antigravity(reporter)?;
     let patch_result = patch_asar_file(&asar_path(), &bg_bytes, MODULE_CJS.as_bytes(), reporter);
     if let Err(err) = patch_result {
+        let _ = fs::remove_file(&staged_media);
         if closed {
             let _ = restart_antigravity();
         }
         return Err(err);
+    }
+
+    // Commit staged wallpaper into cache only after app.asar patching succeeds.
+    if fs::rename(&staged_media, &gif_path).is_err() {
+        let _ = fs::copy(&staged_media, &gif_path);
+        let _ = fs::remove_file(&staged_media);
     }
 
     if restart {

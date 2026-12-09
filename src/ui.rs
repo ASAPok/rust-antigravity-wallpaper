@@ -105,11 +105,22 @@ impl MediaRegistry {
             return None;
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let ext = path
+        let mime = content_type_for_path(&path);
+        let raw_ext = path
             .extension()
             .and_then(|e| e.to_str())
             .map(|e| e.to_ascii_lowercase())
             .unwrap_or_default();
+        let ext = match mime {
+            "video/mp4" => "mp4".to_string(),
+            "video/webm" => "webm".to_string(),
+            "image/png" => "png".to_string(),
+            "image/jpeg" => "jpg".to_string(),
+            "image/webp" => "webp".to_string(),
+            "image/bmp" => "bmp".to_string(),
+            "image/gif" => "gif".to_string(),
+            _ => raw_ext,
+        };
         let token = format!("m{id}.{ext}");
         if let Ok(mut map) = self.entries.lock() {
             if map.len() > 32 {
@@ -121,10 +132,12 @@ impl MediaRegistry {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
-        let kind = match ext.as_str() {
-            "gif" => "gif",
-            "png" | "jpg" | "jpeg" | "webp" | "bmp" => "image",
-            _ => "video",
+        let kind = if mime == "image/gif" {
+            "gif"
+        } else if mime.starts_with("image/") {
+            "image"
+        } else {
+            "video"
         }
         .to_string();
 
@@ -180,6 +193,12 @@ fn content_type_for_path(path: &Path) -> &'static str {
             }
             if n >= 6 && (&head[..6] == b"GIF89a" || &head[..6] == b"GIF87a") {
                 return "image/gif";
+            }
+            if n >= 12 && &head[4..8] == b"ftyp" {
+                return "video/mp4";
+            }
+            if n >= 4 && &head[..4] == b"\x1a\x45\xdf\xa3" {
+                return "video/webm";
             }
         }
     }

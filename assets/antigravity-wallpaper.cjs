@@ -1,6 +1,8 @@
 "use strict";
 
+const crypto = require("node:crypto");
 const fs = require("node:fs");
+const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 
@@ -31,11 +33,12 @@ function log(message) {
     } catch {}
 }
 
-let bgDataUrl;
-function getBgDataUrl() {
-    if (bgDataUrl === undefined) {
+let cachedMedia;
+function getMedia() {
+    if (cachedMedia === undefined) {
         const buf = fs.readFileSync(path.join(__dirname, "bg.gif"));
         let mime = "image/gif";
+        let isVideo = false;
         if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
             mime = "image/png";
         } else if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
@@ -44,10 +47,101 @@ function getBgDataUrl() {
             mime = "image/webp";
         } else if (buf.length >= 2 && buf[0] === 0x42 && buf[1] === 0x4d) {
             mime = "image/bmp";
+        } else if (buf.length >= 12 && buf.toString("ascii", 4, 8) === "ftyp") {
+            mime = "video/mp4";
+            isVideo = true;
+        } else if (buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
+            mime = "video/webm";
+            isVideo = true;
         }
-        bgDataUrl = `data:${mime};base64,${buf.toString("base64")}`;
+        cachedMedia = {
+            buf,
+            mime,
+            isVideo,
+            dataUrl: isVideo ? null : `data:${mime};base64,${buf.toString("base64")}`
+        };
     }
-    return bgDataUrl;
+    return cachedMedia;
+}
+
+let videoServerUrlPromise;
+function ensureVideoServerUrl() {
+    if (videoServerUrlPromise) return videoServerUrlPromise;
+    videoServerUrlPromise = new Promise((resolve, reject) => {
+        const media = getMedia();
+        const token = "/" + crypto.randomBytes(16).toString("hex");
+        const total = media.buf.length;
+        const server = http.createServer((req, res) => {
+            if (!req.url || req.url.split("?")[0] !== token) {
+                res.writeHead(404);
+                res.end();
+                return;
+            }
+            const baseHeaders = {
+                "Content-Type": media.mime,
+                "Accept-Ranges": "bytes",
+                "Cache-Control": "no-store",
+                "Access-Control-Allow-Origin": "*"
+            };
+            const rangeHeader = req.headers.range;
+            if (rangeHeader && rangeHeader.startsWith("bytes=")) {
+                const first = rangeHeader.slice(6).split(",")[0].trim();
+                const dash = first.indexOf("-");
+                const startStr = dash >= 0 ? first.slice(0, dash) : "";
+                const endStr = dash >= 0 ? first.slice(dash + 1) : "";
+                let start;
+                let end;
+                if (startStr === "") {
+                    const suffix = parseInt(endStr, 10);
+                    if (!Number.isFinite(suffix) || suffix <= 0) {
+                        res.writeHead(416, { "Content-Range": `bytes */${total}` });
+                        res.end();
+                        return;
+                    }
+                    start = Math.max(0, total - suffix);
+                    end = total - 1;
+                } else {
+                    start = parseInt(startStr, 10);
+                    end = endStr === "" ? total - 1 : Math.min(total - 1, parseInt(endStr, 10));
+                }
+                if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= total || end < start) {
+                    res.writeHead(416, { "Content-Range": `bytes */${total}` });
+                    res.end();
+                    return;
+                }
+                res.writeHead(206, Object.assign({}, baseHeaders, {
+                    "Content-Range": `bytes ${start}-${end}/${total}`,
+                    "Content-Length": String(end - start + 1)
+                }));
+                if (req.method === "HEAD") {
+                    res.end();
+                } else {
+                    res.end(media.buf.subarray(start, end + 1));
+                }
+                return;
+            }
+            res.writeHead(200, Object.assign({}, baseHeaders, {
+                "Content-Length": String(total)
+            }));
+            if (req.method === "HEAD") {
+                res.end();
+            } else {
+                res.end(media.buf);
+            }
+        });
+        server.on("error", (err) => {
+            videoServerUrlPromise = undefined;
+            reject(err);
+        });
+        server.listen(0, "127.0.0.1", () => {
+            server.unref();
+            const addr = server.address();
+            const url = `http://127.0.0.1:${addr.port}${token}`;
+            log(`video wallpaper server listening on ${url} (${media.mime}, ${total} bytes)`);
+            resolve(url);
+        });
+    });
+    return videoServerUrlPromise;
 }
 
 function readConfig() {
@@ -308,19 +402,14 @@ const SHARED_RULES_CSS = `
     }
 `;
 
-function buildMainCSS() {
+function buildMainCSS(media) {
     const config = readConfig();
     const dim = Math.min(0.92, Math.max(0, Number.isFinite(config.dim) ? config.dim : 0.6));
     const mode = ["stretch", "contain", "center"].includes(config.mode) ? config.mode : "stretch";
     const size = mode === "stretch" ? "100% 100%" : mode === "contain" ? "contain" : "auto";
-    const bgUrl = getBgDataUrl();
-    return `
-        html, body {
-            background: transparent !important;
-            background-color: transparent !important;
-            background-image: none !important;
-            color-scheme: dark !important;
-        }
+    const videoFit = mode === "stretch" ? "fill" : mode === "contain" ? "contain" : "none";
+    const bgLayerCSS = media.isVideo
+        ? `
         #agy-local-wallpaper-bg {
             position: fixed !important;
             top: 0 !important;
@@ -335,12 +424,64 @@ function buildMainCSS() {
             box-shadow: none !important;
             z-index: -2147483647 !important;
             pointer-events: none !important;
-            background-image: linear-gradient(rgba(19, 19, 19, ${dim.toFixed(3)}), rgba(19, 19, 19, ${dim.toFixed(3)})), url("${bgUrl}") !important;
+            background-color: #131313 !important;
+            overflow: hidden !important;
+        }
+        #agy-local-wallpaper-video {
+            position: absolute !important;
+            top: 0 !important;
+            left: 0 !important;
+            width: 100% !important;
+            height: 100% !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            border: 0 !important;
+            object-fit: ${videoFit} !important;
+            object-position: center center !important;
+            pointer-events: none !important;
+            background: transparent !important;
+        }
+        #agy-local-wallpaper-bg::after {
+            content: "" !important;
+            position: absolute !important;
+            top: 0 !important;
+            left: 0 !important;
+            right: 0 !important;
+            bottom: 0 !important;
+            pointer-events: none !important;
+            background: rgba(19, 19, 19, ${dim.toFixed(3)}) !important;
+        }
+        `
+        : `
+        #agy-local-wallpaper-bg {
+            position: fixed !important;
+            top: 0 !important;
+            left: 0 !important;
+            right: 0 !important;
+            bottom: 0 !important;
+            width: 100vw !important;
+            height: 100vh !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            border: 0 !important;
+            box-shadow: none !important;
+            z-index: -2147483647 !important;
+            pointer-events: none !important;
+            background-image: linear-gradient(rgba(19, 19, 19, ${dim.toFixed(3)}), rgba(19, 19, 19, ${dim.toFixed(3)})), url("${media.dataUrl}") !important;
             background-size: ${size} !important;
             background-position: center !important;
             background-repeat: no-repeat !important;
             background-color: #131313 !important;
         }
+        `;
+    return `
+        html, body {
+            background: transparent !important;
+            background-color: transparent !important;
+            background-image: none !important;
+            color-scheme: dark !important;
+        }
+        ${bgLayerCSS}
         ${SHARED_RULES_CSS}
     `;
 }
@@ -357,12 +498,14 @@ function buildChildFrameCSS() {
     `;
 }
 
-function buildCleanerScript(css, isChildFrame) {
+function buildCleanerScript(css, isChildFrame, videoUrl = "") {
     return `(() => {
         const css = ${JSON.stringify(css)};
         const isChild = ${isChildFrame ? "true" : "false"};
+        const videoUrl = ${JSON.stringify(videoUrl)};
         const id = "agy-local-wallpaper-style";
         const bgId = "agy-local-wallpaper-bg";
+        const videoId = "agy-local-wallpaper-video";
         const ACTIVE_HOLE_SEL = '[data-browser-hole]:not([data-browser-hole="false"]):not([data-browser-hole=""])';
         const OVERLAY_SEL = [
             '[role="menu"]',
@@ -606,6 +749,65 @@ function buildCleanerScript(css, isChildFrame) {
             const host = document.body || document.documentElement;
             if (host && bgEl.parentElement !== host) {
                 host.appendChild(bgEl);
+            }
+            if (videoUrl) {
+                let vid = document.getElementById(videoId);
+                if (!vid || vid.tagName !== "VIDEO") {
+                    if (vid) vid.remove();
+                    vid = document.createElement("video");
+                    vid.id = videoId;
+                    vid.muted = true;
+                    vid.defaultMuted = true;
+                    vid.loop = true;
+                    vid.autoplay = true;
+                    vid.playsInline = true;
+                    vid.disablePictureInPicture = true;
+                    vid.preload = "auto";
+                    vid.setAttribute("muted", "");
+                    vid.setAttribute("loop", "");
+                    vid.setAttribute("autoplay", "");
+                    vid.setAttribute("playsinline", "");
+                    vid.setAttribute("aria-hidden", "true");
+                    const kickPlay = () => {
+                        if (vid && vid.paused) {
+                            const p = vid.play && vid.play();
+                            if (p && typeof p.catch === "function") p.catch(() => {});
+                        }
+                    };
+                    if (typeof vid.addEventListener === "function") {
+                        vid.addEventListener("loadedmetadata", () => {
+                            console.log("AGYDIAG video ready " + vid.videoWidth + "x" + vid.videoHeight);
+                            kickPlay();
+                        }, { once: true });
+                        vid.addEventListener("canplay", kickPlay);
+                        vid.addEventListener("error", () => {
+                            const err = vid.error;
+                            console.log("AGYDIAG video error code=" + (err ? err.code : "?") + " msg=" + (err ? err.message : ""));
+                        });
+                    }
+                    if (!window.__agyWallpaperVisListenerInstalled && typeof document.addEventListener === "function") {
+                        window.__agyWallpaperVisListenerInstalled = true;
+                        document.addEventListener("visibilitychange", () => {
+                            const activeVid = document.getElementById(videoId);
+                            if (activeVid && !document.hidden && activeVid.paused) {
+                                const p = activeVid.play && activeVid.play();
+                                if (p && typeof p.catch === "function") p.catch(() => {});
+                            }
+                        });
+                    }
+                }
+                if (vid.parentElement !== bgEl) {
+                    bgEl.appendChild(vid);
+                }
+                if (vid.getAttribute("src") !== videoUrl) {
+                    vid.setAttribute("src", videoUrl);
+                    vid.src = videoUrl;
+                    const p = vid.play && vid.play();
+                    if (p && typeof p.catch === "function") p.catch(() => {});
+                }
+            } else {
+                const oldVid = document.getElementById(videoId);
+                if (oldVid) oldVid.remove();
             }
             return bgEl;
         };
@@ -1330,7 +1532,7 @@ function buildCleanerScript(css, isChildFrame) {
                 const syncAttrs = new Set();
                 for (const rec of records) {
                     const t = rec.target;
-                    if (t && (t.id === bgId || t.id === id)) continue;
+                    if (t && (t.id === bgId || t.id === videoId || t.id === id)) continue;
                     if (rec.type === "attributes" && rec.attributeName && rec.attributeName.startsWith("data-agy-wp-")) continue;
                     relevant = true;
                     if (rec.type === "childList" && rec.addedNodes) {
@@ -1511,20 +1713,23 @@ function injectChildFrames(hubContents) {
     } catch {}
 }
 
-/** Injects the wallpaper <style>, strips dark panels/bubbles/outputs/toggles/Swarm cards & child iframes, and keeps them live. */
-function injectStyle(hubContents, attempt = 0) {
-    const script = buildCleanerScript(buildMainCSS(), false);
-    void hubContents.executeJavaScript(script, true).then(() => {
+/** Injects the wallpaper <style>, video/image layer, strips dark panels/bubbles/outputs/toggles/Swarm cards & child iframes, and keeps them live. */
+async function injectStyle(hubContents, attempt = 0) {
+    try {
+        const media = getMedia();
+        const videoUrl = media.isVideo ? await ensureVideoServerUrl() : "";
+        const script = buildCleanerScript(buildMainCSS(media), false, videoUrl);
+        await hubContents.executeJavaScript(script, true);
         if (attempt > 0) log(`injected after retry ${attempt}`);
         injectChildFrames(hubContents);
-    }).catch((error) => {
+    } catch (error) {
         log(`inject attempt ${attempt} failed: ${error.message}`);
         if (attempt < 5 && !hubContents.isDestroyed()) {
             setTimeout(() => {
-                if (!hubContents.isDestroyed()) injectStyle(hubContents, attempt + 1);
+                if (!hubContents.isDestroyed()) void injectStyle(hubContents, attempt + 1);
             }, 2000);
         }
-    });
+    }
 }
 
 function attach(hubContents) {
