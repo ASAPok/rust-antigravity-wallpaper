@@ -370,24 +370,24 @@ const SHARED_RULES_CSS = `
         box-shadow: none !important;
     }
     [data-agy-wp-action-btn="1"] {
-        background-color: rgba(0, 0, 0, 0.84) !important;
+        background-color: transparent !important;
         background-image: none !important;
-        color: #ffffff !important;
+        color: #f4f4f5 !important;
         opacity: 1 !important;
-        border: 1px solid rgba(255, 255, 255, 0.22) !important;
-        border-radius: 6px !important;
-        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55) !important;
-        margin-inline: 1px !important;
+        border-color: transparent !important;
+        box-shadow: none !important;
     }
     [data-agy-wp-action-btn="1"] svg,
     [data-agy-wp-action-btn="1"] span {
-        color: #ffffff !important;
+        color: #f4f4f5 !important;
         opacity: 1 !important;
+        filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.85)) !important;
     }
     [data-agy-wp-action-btn="1"]:hover {
-        background-color: #000000 !important;
+        background-color: rgba(255, 255, 255, 0.10) !important;
         color: #ffffff !important;
-        border-color: rgba(255, 255, 255, 0.45) !important;
+        border-color: transparent !important;
+        box-shadow: none !important;
     }
     .surface-composer-card,
     .surface-composer:not(:has(.surface-composer-card)):not(.surface-composer-card),
